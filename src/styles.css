@@ -360,6 +360,10 @@ body[data-theme="beginning"] .vignette {
   box-shadow: 0 0 18px var(--btn-glow);
   animation: musicPulse 3s ease-in-out infinite;
 }
+.music.needs-unlock {
+  border-color: var(--accent);
+  animation: musicPulse 2.2s ease-in-out infinite;
+}
 @keyframes musicPulse {
   50% { box-shadow: 0 0 24px var(--btn-glow); }
 }

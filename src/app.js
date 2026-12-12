@@ -1218,26 +1218,35 @@
     const toast = document.getElementById('toast');
     const audio = document.getElementById('bg-music') || new Audio();
 
-    const MUSIC_SOURCES = [
+    const MUSIC_SOURCES = Array.from(new Set([
       S.music || 'music/as_it_was_instrumental.mp3',
       'music/as_it_was_instrumental.mp3',
       'music/as-it-was-instrumental.mp3'
-    ];
+    ]));
 
     let currentSourceIndex = 0;
     let toastTimer = 0;
     let hasExplicitlyPaused = false;
     let isPlaying = false;
+    let isAttemptingPlay = false;
     let fadeTimer = null;
     let hasLoadedAudio = false;
+    let unlockBound = false;
+    let promptShown = false;
 
     const TARGET_VOLUME = 0.30; // 30% volume as requested
+    const UNLOCK_EVENTS = ['pointerdown', 'touchend', 'click', 'keydown'];
 
     const showToast = (msg, duration = 3200) => {
       toast.textContent = msg;
       toast.classList.add('show');
       clearTimeout(toastTimer);
       toastTimer = setTimeout(() => toast.classList.remove('show'), duration);
+    };
+
+    const hideToast = () => {
+      clearTimeout(toastTimer);
+      toast.classList.remove('show');
     };
 
     const updateUI = (active) => {
@@ -1266,7 +1275,7 @@
 
     function initAudioSource() {
       if (hasLoadedAudio) return;
-      audio.preload = 'none';
+      audio.preload = 'auto';
       audio.loop = true;
       audio.volume = 0;
       audio.src = MUSIC_SOURCES[currentSourceIndex];
@@ -1276,33 +1285,82 @@
         if (currentSourceIndex < MUSIC_SOURCES.length - 1) {
           currentSourceIndex++;
           audio.src = MUSIC_SOURCES[currentSourceIndex];
-          if (isPlaying) {
+          if (isPlaying || isAttemptingPlay) {
             audio.play().catch(() => {});
           }
         } else {
+          isAttemptingPlay = false;
           updateUI(false);
         }
       });
     }
 
-    async function play(isManual = false) {
+    function handleUnlockGesture(e) {
+      if (hasExplicitlyPaused || isPlaying || isAttemptingPlay) return;
+      if (e.target && typeof e.target.closest === 'function' && e.target.closest('#music')) return;
+      play({ isManual: false, fromAutoplay: false });
+    }
+
+    function bindUnlockListeners() {
+      if (unlockBound) return;
+      unlockBound = true;
+      UNLOCK_EVENTS.forEach((evt) => {
+        document.addEventListener(evt, handleUnlockGesture, { capture: true, passive: true });
+      });
+    }
+
+    function removeUnlockListeners() {
+      if (!unlockBound) return;
+      unlockBound = false;
+      UNLOCK_EVENTS.forEach((evt) => {
+        document.removeEventListener(evt, handleUnlockGesture, { capture: true });
+      });
+    }
+
+    async function play({ isManual = false, fromAutoplay = false } = {}) {
+      if (isAttemptingPlay) return;
+      if (!audio.paused && isPlaying) return;
+
       initAudioSource();
+      clearInterval(fadeTimer);
+      isAttemptingPlay = true;
+
       try {
         if (audio.paused) {
           audio.volume = 0;
           await audio.play();
         }
-        updateUI(true);
+        isAttemptingPlay = false;
         hasExplicitlyPaused = false;
+        removeUnlockListeners();
+        btn.classList.remove('needs-unlock');
+        updateUI(true);
         fadeTo(TARGET_VOLUME, 1400);
 
         if (isManual) {
+          promptShown = false;
           showToast('🎵 Playing: “As It Was” (Instrumental)');
+        } else if (promptShown) {
+          promptShown = false;
+          hideToast();
         }
       } catch (err) {
+        isAttemptingPlay = false;
         updateUI(false);
         if (isManual) {
-          showToast("Add 'as-it-was-instrumental.mp3' to music/ to enable music.", 4200);
+          if (audio.error) {
+            showToast("Add 'as-it-was-instrumental.mp3' to music/ to enable music.", 4200);
+          } else {
+            showToast("Tap anywhere to enable music 🎵", 3200);
+          }
+        } else if (fromAutoplay && !hasExplicitlyPaused) {
+          // Browser blocked unmuted autoplay on open; unlock on first user interaction anywhere.
+          bindUnlockListeners();
+          btn.classList.add('needs-unlock');
+          if (!promptShown) {
+            promptShown = true;
+            showToast('Tap anywhere for music 🎵', 4500);
+          }
         }
       }
     }
@@ -1310,25 +1368,37 @@
     function pause(isManual = false) {
       if (isManual) {
         hasExplicitlyPaused = true;
+        removeUnlockListeners();
+        btn.classList.remove('needs-unlock');
+        promptShown = false;
+        hideToast();
       }
+      isAttemptingPlay = false;
+      updateUI(false);
       fadeTo(0, 700, () => {
-        audio.pause();
-        updateUI(false);
+        if (!isPlaying) {
+          audio.pause();
+        }
       });
     }
 
     function toggle(isManual = true) {
-      if (!audio.paused && !audio.ended && isPlaying) {
+      if (isPlaying) {
         pause(isManual);
       } else {
-        play(isManual);
+        play({ isManual });
       }
     }
 
-    // Triggered upon clicking existing entry buttons (complying with autoplay policy)
+    function attemptAutoplay() {
+      if (hasExplicitlyPaused || isPlaying || !audio.paused) return;
+      play({ isManual: false, fromAutoplay: true });
+    }
+
+    // Fallback when visitor advances from Scene 0
     function onVisitorEntry() {
       if (!hasExplicitlyPaused && audio.paused && !isPlaying) {
-        play(false);
+        play({ isManual: false, fromAutoplay: false });
       }
     }
 
@@ -1336,7 +1406,13 @@
       toggle(true);
     });
 
-    return { play, pause, toggle, onVisitorEntry };
+    window.addEventListener('pageshow', () => {
+      if (!hasExplicitlyPaused && audio.paused && !isPlaying) {
+        attemptAutoplay();
+      }
+    });
+
+    return { play, pause, toggle, attemptAutoplay, onVisitorEntry };
   })();
 
   /* ------------------------------------------------------------- KEYBOARD & TOUCH NAV */
@@ -1526,4 +1602,5 @@
     if (parsed >= 0 && parsed < TOTAL_SCENES) startScene = parsed;
   }
   goToScene(startScene);
+  musicManager.attemptAutoplay();
 })();
